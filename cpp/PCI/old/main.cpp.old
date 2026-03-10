@@ -1,0 +1,101 @@
+#include <iostream>
+#include <iomanip>
+#include <cstdint>
+#include <sys/io.h>
+
+uint32_t pci_config_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset) {
+    uint32_t address = (1 << 31) | (bus << 16) | ((slot & 0x1F) << 11) | ((func & 0x07) << 8) | (offset & 0xFC);
+    outl(address, 0xCF8);
+    return inl(0xCFC);
+}
+
+uint8_t pci_config_read_byte(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset) {
+    uint32_t dword = pci_config_read(bus, slot, func, offset & 0xFC);
+    return (dword >> ((offset & 3) * 8)) & 0xFF;
+}
+
+uint16_t pci_config_read_word(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset) {
+    uint32_t dword = pci_config_read(bus, slot, func, offset & 0xFC);
+    return (dword >> ((offset & 3) * 8)) & 0xFFFF;
+}
+
+int main() {
+    if (iopl(3) < 0) {
+        perror("iopl() failed. Are you root?");
+        return 1;
+    }
+
+    std::cout << "Подробная информация об устройствах PCI (шина 0):\n";
+    std::cout << "====================================================\n";
+
+    for (int slot = 0; slot < 32; ++slot) {
+        for (int func = 0; func < 8; ++func) {
+            uint32_t id = pci_config_read(0, slot, func, 0);
+            uint16_t vendor = id & 0xFFFF;
+            uint16_t device = id >> 16;
+
+            if (vendor == 0xFFFF || vendor == 0x0000) continue; // нет устройства
+
+            std::cout << "\nУстройство " << std::dec << "00:" << slot << "." << func << "\n";
+            std::cout << "  Vendor: 0x" << std::hex << std::setw(4) << vendor
+                      << "  Device: 0x" << std::setw(4) << device << std::dec << "\n";
+
+            // Class Code
+            uint8_t base = pci_config_read_byte(0, slot, func, 0x08);
+            uint8_t sub = pci_config_read_byte(0, slot, func, 0x09);
+            uint8_t iface = pci_config_read_byte(0, slot, func, 0x0A);
+            std::cout << "  Class: 0x" << std::hex << std::setw(2) << (int)base
+                      << "." << std::setw(2) << (int)sub
+                      << "." << std::setw(2) << (int)iface << std::dec << "\n";
+
+            // Subsystem
+            uint16_t subsys_vendor = pci_config_read_word(0, slot, func, 0x2C);
+            uint16_t subsys_id = pci_config_read_word(0, slot, func, 0x2E);
+            std::cout << "  Subsystem Vendor: 0x" << std::hex << std::setw(4) << subsys_vendor
+                      << "  Subsystem ID: 0x" << std::setw(4) << subsys_id << std::dec << "\n";
+
+            // IRQ
+            uint8_t irq = pci_config_read_byte(0, slot, func, 0x3C);
+            std::cout << "  IRQ line: " << std::dec << (int)irq << "\n";
+
+            // BARs
+            for (int bar = 0; bar < 6; ++bar) {
+                uint32_t bar_val = pci_config_read(0, slot, func, 0x10 + bar*4);
+                if (bar_val == 0) continue;
+
+                if (bar_val & 1) {
+                    // I/O BAR
+                    uint16_t io_base = bar_val & 0xFFFC;
+                    std::cout << "  BAR" << bar << ": I/O at 0x" << std::hex << io_base << std::dec << "\n";
+                } else {
+                    // Memory BAR
+                    uint32_t mem_base = bar_val & 0xFFFFFFF0;
+                    int type = (bar_val >> 1) & 0x3;
+                    bool prefetch = (bar_val >> 3) & 0x1;
+                    std::cout << "  BAR" << bar << ": MEM";
+                    if (type == 2) std::cout << " (64-bit)";
+                    std::cout << " at 0x" << std::hex << mem_base;
+                    if (prefetch) std::cout << " [prefetch]";
+                    if (type == 2) {
+                        // Читаем следующий BAR как старшую часть
+                        bar++; // пропускаем
+                        uint32_t high = pci_config_read(0, slot, func, 0x10 + bar*4);
+                        uint64_t full_addr = ((uint64_t)high << 32) | mem_base;
+                        std::cout << "  (full 64-bit: 0x" << std::hex << full_addr << ")";
+                    }
+                    std::cout << std::dec << "\n";
+                }
+            }
+
+            // Capabilities Pointer
+            uint8_t cap_ptr = pci_config_read_byte(0, slot, func, 0x34);
+            if (cap_ptr) {
+                std::cout << "  Capabilities list starts at 0x" << std::hex << (int)cap_ptr << std::dec << "\n";
+                // Здесь можно добавить обход списка Capabilities
+            }
+        }
+    }
+
+    iopl(0);
+    return 0;
+}

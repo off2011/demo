@@ -1,0 +1,5 @@
+примеры на asm
+   hello word  - через syscall
+   hello word with echo  - через syscall
+   thread - потоки
+   x11_full окно через x11

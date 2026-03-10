@@ -1,0 +1,328 @@
+; =====================================================================
+; X11 окно на чистом ассемблере (big-endian) с дампом первых 16 байт событий
+; Компиляция: nasm -f elf64 x11_full.asm -o x11_full.o
+; Линковка:   ld x11_full.o -o x11_full
+; Запуск:     ./x11_full
+; =====================================================================
+
+BITS 64
+
+; Системные вызовы
+%define SYS_WRITE   1
+%define SYS_READ    0
+%define SYS_CLOSE   3
+%define SYS_SOCKET  41
+%define SYS_CONNECT 42
+%define SYS_EXIT    60
+
+; Сокеты
+%define AF_UNIX     1
+%define SOCK_STREAM 1
+
+; X11 протокол (опкоды)
+%define X_CreateWindow  1
+%define X_MapWindow     8
+
+; Путь к X11 сокету (для дисплея :1, как у вас)
+X11_SOCKET_PATH: db "/tmp/.X11-unix/X1", 0
+
+; Отладочное сообщение перед входом в цикл
+debug_msg:  db "Entering event loop", 10
+debug_len:  equ $ - debug_msg
+
+; Для дампера пакетов
+packet_msg: db "Packet: "
+packet_msg_len: equ $ - packet_msg
+space:      db " "
+newline:    db 10
+
+section .bss
+    sock_fd:    resq 1
+    addr:       resb 110
+    wbuffer:    resb 4096        ; буфер для отправки
+    root_win:   resq 1            ; корневое окно (0x4bb)
+    our_win:    resq 1            ; наше окно (0x00400000)
+    event:      resb 1024         ; буфер событий
+    hex_temp:   resb 2            ; для временного хранения двух hex-символов
+
+section .text
+    global _start
+
+_start:
+    ; Создаём сокет
+    mov rax, SYS_SOCKET
+    mov rdi, AF_UNIX
+    mov rsi, SOCK_STREAM
+    xor rdx, rdx
+    syscall
+    test rax, rax
+    js error
+    mov [sock_fd], rax
+
+    ; Заполняем адрес
+    mov word [addr], AF_UNIX
+    lea rsi, [X11_SOCKET_PATH]
+    lea rdi, [addr+2]
+    call copy_string
+
+    ; Подключаемся
+    mov rax, SYS_CONNECT
+    mov rdi, [sock_fd]
+    lea rsi, [addr]
+    mov rdx, 110
+    syscall
+    test rax, rax
+    jnz error
+
+    ; ----- Отправляем инициализацию (big-endian) -----
+    mov byte [wbuffer], 'B'          ; big-endian
+    mov byte [wbuffer+1], 0
+    mov byte [wbuffer+2], 0
+    mov byte [wbuffer+3], 11         ; major version = 11
+    mov byte [wbuffer+4], 0
+    mov byte [wbuffer+5], 0          ; minor version = 0
+    ; Остальные байты (6-11) - нули (длина авторизации и т.д.)
+    mov qword [wbuffer+6], 0
+
+    mov rax, SYS_WRITE
+    mov rdi, [sock_fd]
+    mov rsi, wbuffer
+    mov rdx, 12
+    syscall
+    cmp rax, 12
+    jne error
+
+    ; ----- Читаем приветствие X11 (8 байт) -----
+    mov rax, SYS_READ
+    mov rdi, [sock_fd]
+    mov rsi, wbuffer
+    mov rdx, 8
+    syscall
+    cmp rax, 8
+    jne error
+    ; Проверяем, что сервер ответил успешно (первый байт должен быть 1)
+    cmp byte [wbuffer], 1
+    jne error
+
+    ; Устанавливаем корневое окно (получено из xwininfo -root)
+    mov qword [root_win], 0x4bb
+
+    ; ID нашего окна
+    mov qword [our_win], 0x00400000
+
+
+
+    ; ----- CreateWindow (без атрибутов) -----
+mov rsi, wbuffer
+
+; Заголовок: опкод 1, глубина 0, длина запроса 8 dwords (0x00 0x08)
+mov byte [rsi], X_CreateWindow      ; 1
+mov byte [rsi+1], 0                 ; depth = 0
+mov byte [rsi+2], 0x00              ; длина (старший)
+mov byte [rsi+3], 0x08              ; длина = 8 dwords
+
+; Window ID = 0x00400000
+mov byte [rsi+4], 0x00
+mov byte [rsi+5], 0x40
+mov byte [rsi+6], 0x00
+mov byte [rsi+7], 0x00
+
+; Parent = 0x000004bb
+mov byte [rsi+8], 0x00
+mov byte [rsi+9], 0x00
+mov byte [rsi+10], 0x04
+mov byte [rsi+11], 0xbb
+
+; X = 100 (0x0064)
+mov byte [rsi+12], 0x00
+mov byte [rsi+13], 0x64
+
+; Y = 100
+mov byte [rsi+14], 0x00
+mov byte [rsi+15], 0x64
+
+; Width = 400 (0x0190)
+mov byte [rsi+16], 0x01
+mov byte [rsi+17], 0x90
+
+; Height = 300 (0x012c)
+mov byte [rsi+18], 0x01
+mov byte [rsi+19], 0x2c
+
+; Border width = 1 (0x0001)
+mov byte [rsi+20], 0x00
+mov byte [rsi+21], 0x01
+
+; Class = 1 (InputOutput)
+mov byte [rsi+22], 0x00
+mov byte [rsi+23], 0x01
+
+; Visual = 0 (CopyFromParent)
+mov byte [rsi+24], 0x00
+mov byte [rsi+25], 0x00
+mov byte [rsi+26], 0x00
+mov byte [rsi+27], 0x00
+
+; Маска атрибутов = 0 (никаких дополнительных атрибутов)
+; Значения атрибутов отсутствуют, поэтому на этом запрос заканчивается.
+; Всего 8 dwords = 32 байта.
+
+; Отправляем CreateWindow (32 байта)
+mov rax, SYS_WRITE
+mov rdi, [sock_fd]
+mov rsi, wbuffer
+mov rdx, 32
+syscall
+cmp rax, 32
+jne error
+;-----------------------------------------------
+  ; Создание окна
+
+
+; MapWindow (отображение окна)
+mov rsi, wbuffer
+mov byte [rsi], X_MapWindow      ; Опкод 8
+mov byte [rsi+1], 0             ; Нулевая длина
+mov byte [rsi+2], 0             ; Старшая половина длины
+mov byte [rsi+3], 0             ; Младшая половина длины
+mov byte [rsi+4], 0x00          ; Window ID старший байт
+mov byte [rsi+5], 0x40          ; ...
+mov byte [rsi+6], 0x00          ;
+mov byte [rsi+7], 0x00          ;
+
+mov rax, SYS_WRITE
+mov rdi, [sock_fd]
+mov rsi, wbuffer
+mov rdx, 8                     ; размер пакета = 8 байт
+syscall
+cmp rax, 8
+jne error
+
+
+
+
+;-----------------------------------------------
+
+
+
+    ; ----- Отладочное сообщение о входе в цикл -----
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, debug_msg
+    mov rdx, debug_len
+    syscall
+
+    ; ----- Главный цикл событий с дампом первых 16 байт -----
+event_loop:
+    ; Читаем событие
+    mov rax, SYS_READ
+    mov rdi, [sock_fd]
+    mov rsi, event
+    mov rdx, 1024
+    syscall
+    cmp rax, 32                ; минимум 32 байта для события
+    jl error
+
+    ; Выводим "Packet: "
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, packet_msg
+    mov rdx, packet_msg_len
+    syscall
+
+    ; Выводим первые 16 байт в шестнадцатеричном виде
+    mov rcx, 0
+.print_byte:
+    cmp rcx, 16
+    je .done
+    movzx rbx, byte [event + rcx]
+
+    ; Старший полубайт
+    mov rdx, rbx
+    shr rdx, 4
+    and rdx, 0x0f
+    cmp rdx, 9
+    jbe .1
+    add rdx, 'A' - 10
+    jmp .2
+.1:
+    add rdx, '0'
+.2:
+    mov byte [hex_temp], dl
+
+    ; Младший полубайт
+    mov rdx, rbx
+    and rdx, 0x0f
+    cmp rdx, 9
+    jbe .3
+    add rdx, 'A' - 10
+    jmp .4
+.3:
+    add rdx, '0'
+.4:
+    mov byte [hex_temp+1], dl
+
+    ; Выводим два символа
+    push rcx
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, hex_temp
+    mov rdx, 2
+    syscall
+    pop rcx
+
+    ; Пробел
+    push rcx
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, space
+    mov rdx, 1
+    syscall
+    pop rcx
+
+    inc rcx
+    jmp .print_byte
+
+.done:
+    ; Перевод строки
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, newline
+    mov rdx, 1
+    syscall
+
+    ; Продолжаем цикл (выход только по Ctrl+C)
+    jmp event_loop
+
+error:
+    ; Завершаем с ошибкой
+    mov rax, SYS_EXIT
+    mov rdi, 1
+    syscall
+
+exit:
+    ; Закрываем сокет и выходим
+    mov rax, SYS_CLOSE
+    mov rdi, [sock_fd]
+    syscall
+    mov rax, SYS_EXIT
+    xor rdi, rdi
+    syscall
+
+; ------------------------------------------------------------
+; Копирование строки (для sockaddr_un)
+; ------------------------------------------------------------
+copy_string:
+    push rcx
+    xor rcx, rcx
+.loop:
+    mov al, [rsi+rcx]
+    mov [rdi+rcx], al
+    test al, al
+    jz .done
+    inc rcx
+    cmp rcx, 107
+    jl .loop
+.done:
+    pop rcx
+    ret

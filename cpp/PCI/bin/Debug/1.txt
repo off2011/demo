@@ -1,0 +1,26 @@
+База pci.ids загружена из 'pci.ids' (2495 производителей)
+
+Подробная информация об устройствах PCI (шина 0):
+Bus Slot Func Vendor  Device  Class   IRQ Vendor Name            Device Name                                    BAR0        BAR1        BAR2        BAR3        BAR4        BAR5        
+=========================================================================================================================================================================================
+0   0    0    0x8086  0xa716  0       0   Intel Corporation      Unknown device                                 --          --          --          --          --          --          
+0   1    0    0x8086  0xa70d  0x4     255 Intel Corporation      Raptor Lake PCI Express 5.0 Graphics Port (PEG --          --          M:0x10100   M:0x4040    M:0x55005400I:0x0       
+0   2    0    0x8086  0xa7a8  0x40000 255 Intel Corporation      Raptor Lake-P [UHD Graphics]                   M64:0x4000000M H:0x60    M64P:0x0    M H:0x40    I:0x5000    --          
+0   4    0    0x8086  0xa71d  0x80    255 Intel Corporation      Raptor Lake Dynamic Platform and Thermal Frame M64:0x5200000M H:0x60    --          --          --          --          
+0   6    0    0x8086  0x9ab   0x80    0   Intel Corporation      RST VMD Managed Controller                     --          --          --          --          --          --          
+0   8    0    0x8086  0xa74f  0x80    255 Intel Corporation      GNA Scoring Accelerator module                 M64:0x5250000M H:0x60    --          --          --          --          
+0   10   0    0x8086  0xa77d  0x10080 0   Intel Corporation      Raptor Lake Crashlog and Telemetry             M64:0x5230000M H:0x60    --          --          --          --          
+0   13   0    0x8086  0xa71e  0x3003  255 Intel Corporation      Raptor Lake-P Thunderbolt 4 USB Controller     M64:0x5220000M H:0x60    --          --          --          --          
+0   14   0    0x8086  0xa77f  0x4     0   Intel Corporation      RST Volume Management Device Controller        M64:0x2000000M H:0x60    M:0x52000000--          M64:0x5100000M H:0x60    
+0   20   0    0x8086  0x51ed  0x13003 255 Intel Corporation      Alder Lake PCH USB 3.2 xHCI Host Controller    M64:0x55380000--          --          --          --          --          
+0   20   2    0x8086  0x51ef  0x10000 255 Intel Corporation      Alder Lake PCH Shared SRAM                     M64:0x5248000M H:0x60    M64:0x524f000M H:0x60    --          --          
+0   20   3    0x8086  0x51f1  0x10080 255 Intel Corporation      Raptor Lake PCH CNVi WiFi                      M64:0x5244000M H:0x60    --          --          --          --          
+0   21   0    0x8086  0x51e8  0x10080 255 Intel Corporation      Alder Lake PCH Serial IO I2C Controller #0     M64:0x0     --          --          --          --          --          
+0   22   0    0x8086  0x51e0  0x10080 255 Intel Corporation      Alder Lake PCH HECI Controller                 M64:0x524d000M H:0x60    --          --          --          --          
+0   29   0    0x8086  0x51b0  0x10004 255 Intel Corporation      Alder Lake PCI Express Root Port #9            --          --          M:0x20200   M:0x3030    M:0x55205520I:0xfff0    
+0   29   2    0x8086  0x51b2  0x10004 255 Intel Corporation      Alder Lake PCI Express x1 Root Port #11        --          --          M:0x30300   M:0xf0      M:0x55105510I:0xfff0    
+0   31   0    0x8086  0x519d  0x10001 0   Intel Corporation      Raptor Lake LPC/eSPI Controller                --          --          --          --          --          --          
+0   31   3    0x8086  0x51ca  0x18003 255 Intel Corporation      Raptor Lake-P/U/H cAVS                         M64:0x5240000M H:0x60    --          --          M64:0x5000000M H:0x60    
+0   31   4    0x8086  0x51a3  0x10005 255 Intel Corporation      Alder Lake PCH-P SMBus Host Controller         M64:0x524c000M H:0x60    --          --          I:0xefa0    --          
+0   31   5    0x8086  0x51a4  0x10080 0   Intel Corporation      Alder Lake-P PCH SPI Controller                M:0x50800000--          --          --          --          --          
+=========================================================================================================================================================================================

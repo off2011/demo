@@ -1,0 +1,10 @@
+# depslib dependency file v1.0
+1772730593 source:/home/name/test/0demo/cpp/PCI/main.cpp
+	<iostream>
+	<iomanip>
+	<cstdint>
+	<vector>
+	<string>
+	<sstream>
+	<sys/io.h>
+

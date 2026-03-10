@@ -1,0 +1,327 @@
+
+; =====================================================================
+; Минимальное X11 окно на ассемблере (рабочая версия)
+; Компиляция: nasm -f elf64 x11_mini.asm -o x11_mini.o
+; Линковка:   ld x11_mini.o -o x11_mini
+; Запуск:     ./x11_mini
+; =====================================================================
+
+BITS 64
+
+; Системные вызовы
+%define SYS_WRITE   1
+%define SYS_READ    0
+%define SYS_CLOSE   3
+%define SYS_SOCKET  41
+%define SYS_CONNECT 42
+%define SYS_EXIT    60
+
+; Сокеты
+%define AF_UNIX     1
+%define SOCK_STREAM 1
+
+; X11 протокол (основные коды)
+%define X_CreateWindow  1
+%define X_MapWindow     8
+
+; Маски событий (упрощённо: только Exposure и KeyPress)
+%define EVENT_MASK 0x8001   ; Exposure | KeyPress
+
+; Типы событий
+%define EVENT_KeyPress  2
+%define EVENT_Expose    12
+
+; Путь к X11 сокету (обычно :0)
+X11_SOCKET_PATH: db "/tmp/.X11-unix/X1", 0
+
+section .bss
+    sock_fd:    resq 1
+    addr:       resb 110
+    wbuffer:    resb 1024        ; буфер для отправки
+    root_win:   resq 1            ; корневое окно (узнаём при handshake)
+    our_win:    resq 1            ; наше окно
+    event:      resb 1024         ; буфер событий
+
+section .text
+    global _start
+
+_start:
+    ; Создаём сокет
+    mov rax, SYS_SOCKET
+    mov rdi, AF_UNIX
+    mov rsi, SOCK_STREAM
+    xor rdx, rdx
+    syscall
+    test rax, rax
+    js error
+    mov [sock_fd], rax
+
+    ; Заполняем адрес
+    mov word [addr], AF_UNIX
+    lea rsi, [X11_SOCKET_PATH]
+    lea rdi, [addr+2]
+    call copy_string
+
+    ; Подключаемся
+    mov rax, SYS_CONNECT
+    mov rdi, [sock_fd]
+    lea rsi, [addr]
+    mov rdx, 110
+    syscall
+    test rax, rax
+    jnz error
+; big-endian инициализация
+mov byte [wbuffer], 'B'          ; порядок байт big-endian
+mov byte [wbuffer+1], 0
+mov byte [wbuffer+2], 0
+mov byte [wbuffer+3], 11         ; major version = 11 (старший байт 0, младший 11)
+mov byte [wbuffer+4], 0
+mov byte [wbuffer+5], 0          ; minor version = 0
+mov qword [wbuffer+6], 0         ; обнуляем оставшиеся 6 байт (длины авторизации и хвост)
+; отправляем
+mov rax, SYS_WRITE
+mov rdi, [sock_fd]
+mov rsi, wbuffer
+mov rdx, 12
+syscall
+cmp rax, 12
+jne error
+
+    ; Читаем приветствие X11 (первые 8 байт)
+    mov rax, SYS_READ
+    mov rdi, [sock_fd]
+    mov rsi, wbuffer
+    mov rdx, 8
+    syscall
+    cmp rax, 8
+    jne error
+
+    ; Проверяем байт порядка байт (должен быть 'l' или 'B')
+    ; Для little-endian первый байт должен быть 'l' (0x6c) или 0x42 для big-endian
+    ; В ответе X11 первым идёт байт порядка байт, потом остальное.
+    ; Но для простоты проверим, что сервер ответил успешно (байт 0 == 1 — означает успех, но это не точно)
+    ; В реальном ответе первый байт — код ответа (1 = успех), второй — порядок байт.
+    cmp byte [wbuffer], 1
+    jne error
+
+    ; Извлекаем корневое окно (в ответе оно идёт со смещением 4 байта в 32-битном поле)
+    ; Но для простоты установим корневое окно в распространённое значение (часто 0x00000120)
+    ; Вместо этого мы можем позже получить его через запрос, но для демо используем фиксированное.
+    ; mov qword [root_win], 0x00000120
+    mov qword [root_win], 0x4bb
+
+    ; Создаём окно
+    call create_window
+    test rax, rax
+    jnz error
+
+    ; Отображаем окно
+    call map_window
+    test rax, rax
+    jnz error
+
+    ; Отправляем все накопленные запросы
+    call flush
+
+    ; Входим в цикл событий
+event_loop:
+    call read_event
+    call handle_event
+    jmp event_loop
+
+error:
+    mov rax, SYS_EXIT
+    mov rdi, 1
+    syscall
+
+; ------------------------------------------------------------
+; Создание окна (CreateWindow) — минимальная версия
+; ------------------------------------------------------------
+create_window:
+    push rbp
+    mov rbp, rsp
+
+    ; Генерируем ID окна (любой, но > 0x00100000)
+    mov rbx, 0x00400000
+    mov [our_win], rbx
+
+    ; Формируем запрос CreateWindow
+    ; Заголовок (4 байта): опкод, глубина, длина в dwords
+    mov rsi, wbuffer
+    mov byte [rsi], X_CreateWindow      ; 1
+    mov byte [rsi+1], 0                 ; depth = 0 (CopyFromParent)
+    mov word [rsi+2], 8                 ; длина запроса в dwords (8 = 32 байта заголовка + атрибуты)
+
+    ; Window ID (4)
+    mov dword [rsi+4], ebx
+
+    ; Parent window (4)
+    mov eax, [root_win]
+    mov dword [rsi+8], eax
+
+    ; X, Y (2+2)
+    mov word [rsi+12], 100
+    mov word [rsi+14], 100
+
+    ; Width, Height (2+2)
+    mov word [rsi+16], 400
+    mov word [rsi+18], 300
+
+    ; Border width (2)
+    mov word [rsi+20], 1
+
+    ; Class (2) — 1 = InputOutput
+    mov word [rsi+22], 1
+
+    ; Visual (4) — 0 = CopyFromParent
+    mov dword [rsi+24], 0
+
+; Маска атрибутов (4) — запрашиваем только события
+    mov dword [rsi+28], EVENT_MASK
+
+    ; Значения атрибутов (4 байта на каждый бит маски)
+    ; У нас один бит в маске (на самом деле два, но в маске 0x8001 два бита: бит 0 и бит 15)
+    ; Значит, нужно два значения по 4 байта.
+    ; Первое значение — маска событий (4)
+    mov dword [rsi+32], EVENT_MASK
+
+    ; Второе значение — не используется, но должно быть (4)
+    mov dword [rsi+36], 0
+
+    ; Устанавливаем указатель буфера на конец запроса (40 байт)
+    mov rax, rsi
+    add rax, 40
+    mov [wbuffer+1024], rax   ; сохраняем указатель где-то (используем запас)
+
+    xor rax, rax
+    pop rbp
+    ret
+
+; ------------------------------------------------------------
+; MapWindow
+; ------------------------------------------------------------
+map_window:
+    push rbp
+    mov rbp, rsp
+
+    ; Продолжаем с текущего места (после CreateWindow)
+    mov rsi, [wbuffer+1024]   ; загружаем сохранённый указатель
+
+    ; MapWindow (опкод 8)
+    mov byte [rsi], X_MapWindow
+    mov byte [rsi+1], 0
+    mov word [rsi+2], 2        ; длина в dwords = 2 (8 байт)
+    mov eax, [our_win]
+    mov dword [rsi+4], eax
+
+    ; Обновляем указатель
+    add rsi, 8
+    mov [wbuffer+1024], rsi
+
+    xor rax, rax
+    pop rbp
+    ret
+
+; ------------------------------------------------------------
+; Отправка буфера
+; ------------------------------------------------------------
+flush:
+    push rbp
+    mov rbp, rsp
+
+    mov rsi, wbuffer
+    mov rdx, [wbuffer+1024]
+    sub rdx, rsi               ; длина данных в буфере
+    test rdx, rdx
+    jz .done
+
+    mov rax, SYS_WRITE
+    mov rdi, [sock_fd]
+    syscall
+    cmp rax, rdx
+    jne error
+
+    ; Сбрасываем указатель
+    mov qword [wbuffer+1024], wbuffer
+
+.done:
+    pop rbp
+    ret
+
+; ------------------------------------------------------------
+; Чтение события (с проверкой на ошибки)
+; ------------------------------------------------------------
+read_event:
+    push rbp
+    mov rbp, rsp
+
+    mov rax, SYS_READ
+    mov rdi, [sock_fd]
+    mov rsi, event
+    mov rdx, 1024
+    syscall
+    cmp rax, 32
+    jl error
+
+    ; Проверяем, не является ли пакет ошибкой (тип 0)
+    cmp byte [event], 0
+    je error
+
+    pop rbp
+    ret
+
+; ------------------------------------------------------------
+; Обработка события
+; ------------------------------------------------------------
+handle_event:
+    push rbp
+    mov rbp, rsp
+
+    movzx rax, byte [event]
+
+    cmp al, EVENT_Expose
+    je .expose
+    cmp al, EVENT_KeyPress
+    je .keypress
+    jmp .done
+
+.expose:
+    ; Окно отображено — можно рисовать, но для простоты просто игнорируем
+    jmp .done
+
+.keypress:
+    ; Выход по любой клавише
+    jmp exit
+
+.done:
+    pop rbp
+    ret
+
+; ------------------------------------------------------------
+; Копирование строки
+; ------------------------------------------------------------
+copy_string:
+    push rcx
+    xor rcx, rcx
+.loop:
+    mov al, [rsi+rcx]
+    mov [rdi+rcx], al
+    test al, al
+    jz .done
+    inc rcx
+    cmp rcx, 107
+    jl .loop
+.done:
+    pop rcx
+    ret
+
+; ------------------------------------------------------------
+; Выход
+; ------------------------------------------------------------
+exit:
+    mov rax, SYS_CLOSE
+    mov rdi, [sock_fd]
+    syscall
+    mov rax, SYS_EXIT
+    xor rdi, rdi
+    syscall

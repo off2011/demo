@@ -1,0 +1,515 @@
+; =====================================================================
+; X11 окно - ФИНАЛЬНАЯ РАБОЧАЯ ВЕРСИЯ
+; Компиляция: nasm -f elf64 x11_final.asm -o x11_final.o
+; Линковка:   ld x11_final.o -o x11_final
+; Запуск:     ./x11_final
+; =====================================================================
+
+BITS 64
+
+%define SYS_WRITE   1
+%define SYS_READ    0
+%define SYS_CLOSE   3
+%define SYS_SOCKET  41
+%define SYS_CONNECT 42
+%define SYS_EXIT    60
+%define SYS_NANOSLEEP 35
+
+%define AF_UNIX     1
+%define SOCK_STREAM 1
+
+; X11 протокол
+%define X_CreateWindow          1
+%define X_ChangeWindowAttributes 2
+%define X_ConfigureWindow       12
+%define X_RaiseWindow           4
+%define X_MapWindow             8
+
+; Маски атрибутов
+%define CWBackPixel             0x00000002
+%define CWEventMask             0x00008000
+%define CWOverrideRedirect      0x00000008
+%define CWX                     0x00000004
+%define CWY                     0x00000008
+%define ALL_EVENTS              0x01FFFFFF
+%define WHITE_PIXEL             0x00FFFFFF
+
+; Путь к X11 сокету
+X11_SOCKET_PATH: db "/tmp/.X11-unix/X1", 0
+
+; ID корневого окна (ИСПРАВЛЕНО!)
+ROOT_WINDOW_ID:  equ 0x4d6
+
+; Сообщения
+init_ok_msg:        db "X11 handshake OK", 10
+init_ok_len:        equ $ - init_ok_msg
+reading_msg:        db "Reading server data...", 10
+reading_len:        equ $ - reading_msg
+done_msg:           db "Server data read complete", 10
+done_len:           equ $ - done_msg
+id_base_msg:        db "ID Base: 0x"
+id_base_len:        equ $ - id_base_msg
+id_mask_msg:        db "ID Mask: 0x"
+id_mask_len:        equ $ - id_mask_msg
+window_id_msg:      db "Using window ID: 0x"
+window_id_len:      equ $ - window_id_msg
+create_ok_msg:      db "CreateWindow OK", 10
+create_ok_len:      equ $ - create_ok_msg
+attr_ok_msg:        db "ChangeWindowAttributes OK", 10
+attr_ok_len:        equ $ - attr_ok_msg
+map_ok_msg:         db "MapWindow OK", 10
+map_ok_len:         equ $ - map_ok_msg
+raise_ok_msg:       db "RaiseWindow OK", 10
+raise_ok_len:       equ $ - raise_ok_msg
+config_ok_msg:      db "ConfigureWindow OK", 10
+config_ok_len:      equ $ - config_ok_msg
+expose_msg:         db "Expose event received", 10
+expose_len:         equ $ - expose_msg
+config_event_msg:   db "ConfigureNotify event", 10
+config_event_len:   equ $ - config_event_msg
+error_event_msg:    db "X11 ERROR received! Code: 0x"
+error_event_len:    equ $ - error_event_msg
+space:              db " "
+newline:            db 10
+
+section .bss
+    sock_fd:        resq 1
+    addr:           resb 110
+    wbuffer:        resb 4096
+    event:          resb 8268
+    hex_temp:       resb 2
+    extra_len:      resd 1
+    resource_id_base: resd 1
+    resource_id_mask: resd 1
+    window_id:        resd 1
+
+section .data
+    long_timeout:   dq 1, 0           ; 1 секунда
+
+section .text
+    global _start
+
+print_hex32:
+    push rcx
+    push rbx
+    push rax
+    mov rcx, 8
+    mov ebx, eax
+.reverse_loop:
+    ror ebx, 4
+    loop .reverse_loop
+    mov rcx, 8
+.print_loop:
+    rol ebx, 4
+    mov al, bl
+    and al, 0x0F
+    cmp al, 9
+    jbe .digit
+    add al, 'A' - 10
+    jmp .out
+.digit:
+    add al, '0'
+.out:
+    mov byte [hex_temp], al
+    push rcx
+    push rbx
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, hex_temp
+    mov rdx, 1
+    syscall
+    pop rbx
+    pop rcx
+    loop .print_loop
+    pop rax
+    pop rbx
+    pop rcx
+    ret
+
+print_hex_byte:
+    push rcx
+    push rbx
+    push rax
+
+    mov rdx, rbx
+    shr rdx, 4
+    and rdx, 0x0f
+    cmp rdx, 9
+    jbe .1
+    add rdx, 'A' - 10
+    jmp .2
+.1:
+    add rdx, '0'
+.2:
+    mov byte [hex_temp], dl
+
+    mov rdx, rbx
+    and rdx, 0x0f
+    cmp rdx, 9
+    jbe .3
+    add rdx, 'A' - 10
+    jmp .4
+.3:
+    add rdx, '0'
+.4:
+    mov byte [hex_temp+1], dl
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, hex_temp
+    mov rdx, 2
+    syscall
+
+    pop rax
+    pop rbx
+    pop rcx
+    ret
+
+print_error:
+    push rcx
+    push rbx
+
+    mov rcx, 0
+.print_loop:
+    cmp rcx, 32
+    je .done
+    movzx rbx, byte [event+rcx]
+    call print_hex_byte
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, space
+    mov rdx, 1
+    syscall
+    inc rcx
+    jmp .print_loop
+.done:
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, newline
+    mov rdx, 1
+    syscall
+
+    pop rbx
+    pop rcx
+    ret
+
+_start:
+    ; Создаём сокет
+    mov rax, SYS_SOCKET
+    mov rdi, AF_UNIX
+    mov rsi, SOCK_STREAM
+    xor rdx, rdx
+    syscall
+    test rax, rax
+    js error
+    mov [sock_fd], rax
+
+    ; Заполняем адрес
+    mov word [addr], AF_UNIX
+    lea rsi, [X11_SOCKET_PATH]
+    lea rdi, [addr+2]
+    call copy_string
+
+    ; Подключаемся
+    mov rax, SYS_CONNECT
+    mov rdi, [sock_fd]
+    lea rsi, [addr]
+    mov rdx, 110
+    syscall
+    test rax, rax
+    jnz error
+
+    ; Инициализация
+    mov byte [wbuffer], 'B'
+    mov byte [wbuffer+1], 0
+    mov byte [wbuffer+2], 0
+    mov byte [wbuffer+3], 11
+    mov word [wbuffer+4], 0
+    mov dword [wbuffer+6], 0
+    mov dword [wbuffer+10], 0
+
+    mov rax, SYS_WRITE
+    mov rdi, [sock_fd]
+    mov rsi, wbuffer
+    mov rdx, 12
+    syscall
+    cmp rax, 12
+    jne error
+
+    ; Читаем заголовок
+    mov rax, SYS_READ
+    mov rdi, [sock_fd]
+    mov rsi, wbuffer
+    mov rdx, 8
+    syscall
+    cmp rax, 8
+    jne error
+    cmp byte [wbuffer], 1
+    jne error
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, reading_msg
+    mov rdx, reading_len
+    syscall
+
+    ; Длина доп. данных
+    movzx ax, byte [wbuffer+6]
+    shl ax, 8
+    movzx dx, byte [wbuffer+7]
+    add ax, dx
+    shl ax, 2
+    mov [extra_len], eax
+
+    ; Читаем все доп. данные
+    mov rax, SYS_READ
+    mov rdi, [sock_fd]
+    mov rsi, event
+    mov rdx, [extra_len]
+    syscall
+    cmp rax, [extra_len]
+    jne error
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, done_msg
+    mov rdx, done_len
+    syscall
+
+    ; ID Base и Mask
+    mov eax, [event+4]
+    bswap eax
+    mov [resource_id_base], eax
+
+    mov eax, [event+8]
+    bswap eax
+    mov [resource_id_mask], eax
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, id_base_msg
+    mov rdx, id_base_len
+    syscall
+    mov eax, [resource_id_base]
+    call print_hex32
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, newline
+    mov rdx, 1
+    syscall
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, id_mask_msg
+    mov rdx, id_mask_len
+    syscall
+    mov eax, [resource_id_mask]
+    call print_hex32
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, newline
+    mov rdx, 1
+    syscall
+
+    ; Генерируем ID
+    mov eax, [resource_id_base]
+    mov ecx, 1
+    and ecx, [resource_id_mask]
+    or eax, ecx
+    mov [window_id], eax
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, window_id_msg
+    mov rdx, window_id_len
+    syscall
+    mov eax, [window_id]
+    call print_hex32
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, newline
+    mov rdx, 1
+    syscall
+
+    ; ========== CreateWindow с override_redirect ==========
+    mov rsi, wbuffer
+
+    ; Заголовок
+    mov byte [rsi], X_CreateWindow
+    mov byte [rsi+1], 0
+    mov byte [rsi+2], 0x00
+    mov byte [rsi+3], 0x0A              ; 10 dwords (40 байт)
+
+    ; Window ID
+    mov eax, [window_id]
+    mov dword [rsi+4], eax
+
+    ; Parent (ИСПРАВЛЕНО: 0x4d6 вместо 0x4bb)
+    mov dword [rsi+8], ROOT_WINDOW_ID
+
+    ; X, Y
+    mov word [rsi+12], 500
+    mov word [rsi+14], 300
+
+    ; Width, Height
+    mov word [rsi+16], 800
+    mov word [rsi+18], 600
+
+    ; Border, Class
+    mov word [rsi+20], 1
+    mov word [rsi+22], 1                ; InputOutput
+
+    ; Visual
+    mov dword [rsi+24], 0               ; CopyFromParent
+
+    ; Value-mask = CWBackPixel | CWOverrideRedirect
+    mov dword [rsi+28], CWBackPixel | CWOverrideRedirect
+
+    ; Values
+    mov dword [rsi+32], WHITE_PIXEL      ; background
+    mov dword [rsi+36], 1                 ; override_redirect = true
+
+    ; Отправляем
+    mov rax, SYS_WRITE
+    mov rdi, [sock_fd]
+    mov rsi, wbuffer
+    mov rdx, 40
+    syscall
+    cmp rax, 40
+    jne error
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, create_ok_msg
+    mov rdx, create_ok_len
+    syscall
+
+    ; ========== ChangeWindowAttributes ==========
+    mov rsi, wbuffer
+    mov byte [rsi], X_ChangeWindowAttributes
+    mov byte [rsi+1], 0
+    mov byte [rsi+2], 0x00
+    mov byte [rsi+3], 0x04              ; 4 dwords
+    mov eax, [window_id]
+    mov dword [rsi+4], eax
+    mov dword [rsi+8], CWEventMask
+    mov dword [rsi+12], ALL_EVENTS
+
+    mov rax, SYS_WRITE
+    mov rdi, [sock_fd]
+    mov rsi, wbuffer
+    mov rdx, 16
+    syscall
+    cmp rax, 16
+    jne error
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, attr_ok_msg
+    mov rdx, attr_ok_len
+    syscall
+
+    ; ========== MapWindow ==========
+    mov rsi, wbuffer
+    mov byte [rsi], X_MapWindow
+    mov byte [rsi+1], 0
+    mov byte [rsi+2], 0x00
+    mov byte [rsi+3], 0x02              ; 2 dwords
+    mov eax, [window_id]
+    mov dword [rsi+4], eax
+
+    mov rax, SYS_WRITE
+    mov rdi, [sock_fd]
+    mov rsi, wbuffer
+    mov rdx, 8
+    syscall
+    cmp rax, 8
+    jne error
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, map_ok_msg
+    mov rdx, map_ok_len
+    syscall
+
+    ; ========== RaiseWindow ==========
+    mov rsi, wbuffer
+    mov byte [rsi], X_RaiseWindow
+    mov byte [rsi+1], 0
+    mov byte [rsi+2], 0x00
+    mov byte [rsi+3], 0x02              ; 2 dwords
+    mov eax, [window_id]
+    mov dword [rsi+4], eax
+
+    mov rax, SYS_WRITE
+    mov rdi, [sock_fd]
+    mov rsi, wbuffer
+    mov rdx, 8
+    syscall
+    cmp rax, 8
+    jne error
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, raise_ok_msg
+    mov rdx, raise_ok_len
+    syscall
+
+    ; ========== ConfigureWindow ==========
+    mov rsi, wbuffer
+    mov byte [rsi], X_ConfigureWindow
+    mov byte [rsi+1], 0
+    mov byte [rsi+2], 0x00
+    mov byte [rsi+3], 0x04              ; 4 dwords
+    mov eax, [window_id]
+    mov dword [rsi+4], eax
+    mov dword [rsi+8], CWX | CWY
+    mov word [rsi+12], 500
+    mov word [rsi+14], 300
+
+    mov rax, SYS_WRITE
+    mov rdi, [sock_fd]
+    mov rsi, wbuffer
+    mov rdx, 16
+    syscall
+    cmp rax, 16
+    jne error
+
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, config_ok_msg
+    mov rdx, config_ok_len
+    syscall
+
+    ; ========== Бесконечный цикл ==========
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, expose_msg
+    mov rdx, expose_len
+    syscall
+
+sleep_loop:
+    mov rax, SYS_NANOSLEEP
+    lea rdi, [long_timeout]
+    syscall
+    jmp sleep_loop
+
+error:
+    mov rax, SYS_EXIT
+    mov rdi, 1
+    syscall
+
+copy_string:
+    push rcx
+    xor rcx, rcx
+.loop:
+    mov al, [rsi+rcx]
+    mov [rdi+rcx], al
+    test al, al
+    jz .done
+    inc rcx
+    cmp rcx, 107
+    jl .loop
+.done:
+    pop rcx
+    ret
