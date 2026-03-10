@@ -1,0 +1,22 @@
+  package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func main() {
+    // Регистрируем обработчик для всех запросов к корневому пути "/"
+    http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+        // w — это интерфейс, через который мы отправляем ответ клиенту
+        // r — структура с данными запроса (метод, URL, заголовки и т.д.)
+        fmt.Fprintf(w, "Hello, World!")
+    })
+
+    // Запускаем сервер на порту 8080
+    fmt.Println("Сервер запущен на http://localhost:8080")
+    err := http.ListenAndServe(":8080", nil)
+    if err != nil {
+        fmt.Printf("Ошибка запуска сервера: %v\n", err)
+    }
+}

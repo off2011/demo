@@ -1,0 +1,6 @@
+sudo apt install golang gcc libgl1-mesa-dev xorg-dev
+go mod init hello-gui
+go get fyne.io/fyne/v2
+go mod tidy
+
+

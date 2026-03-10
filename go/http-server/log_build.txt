@@ -1,0 +1,10 @@
+mkdir http-server
+cd http-server
+go mod init http-server
+
+go run main.go
+
+http://localhost:8080/
+
+openssl genrsa -out server.key 2048
+openssl req -new -x509 -sha256 -key server.key -out server.crt -days 365
